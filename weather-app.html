@@ -43,33 +43,22 @@
   body.weather-storm  { --bg: #e4e6ef; }
   body.weather-night  { --bg: #1e2030; --surface: rgba(40,44,60,0.7); --surface-strong: rgba(50,55,75,0.9); --border: rgba(255,255,255,0.08); --text: #e8e6e0; --text-muted: #9a98a0; --text-light: #6a686e; --shadow: 0 8px 32px rgba(0,0,0,0.3); }
 
-  /* ── ANIMATED BG ── */
+  /* ── LIVING WEATHER CANVAS BG ── */
   .bg-layer {
     position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden;
+    background: var(--bg);
   }
-  .orb {
-    position: absolute; border-radius: 50%; filter: blur(80px); opacity: 0.35;
-    animation: float 12s ease-in-out infinite;
+  #bgCanvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; display: block;
   }
-  .orb-1 { width: 500px; height: 500px; background: #f4c26a; top: -150px; right: -100px; animation-delay: 0s; }
-  .orb-2 { width: 400px; height: 400px; background: #85c1e9; bottom: -100px; left: -100px; animation-delay: -4s; }
-  .orb-3 { width: 300px; height: 300px; background: #82e0aa; top: 40%; left: 30%; animation-delay: -8s; }
-
-  body.weather-rainy .orb-1 { background: #7fb3d3; }
-  body.weather-rainy .orb-2 { background: #5d8aa8; }
-  body.weather-rainy .orb-3 { background: #a0b4c8; }
-  body.weather-storm .orb-1 { background: #9b8fca; }
-  body.weather-storm .orb-2 { background: #6a7ab5; }
-  body.weather-snow  .orb-1 { background: #c8daf4; }
-  body.weather-snow  .orb-2 { background: #a0c4ec; }
-  body.weather-night .orb-1 { background: #3a4075; opacity: 0.5; }
-  body.weather-night .orb-2 { background: #2a3560; opacity: 0.4; }
-  body.weather-night .orb-3 { background: #4a3070; opacity: 0.3; }
-
-  @keyframes float {
-    0%,100% { transform: translate(0,0) scale(1); }
-    33%      { transform: translate(30px,-40px) scale(1.05); }
-    66%      { transform: translate(-20px,20px) scale(0.97); }
+  .grain-overlay {
+    position: absolute; inset: 0; opacity: 0.035; mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  .horizon-glow {
+    position: absolute; left: 0; right: 0; bottom: -20%; height: 60%;
+    background: radial-gradient(ellipse at center, var(--glow-c, rgba(244,194,106,0.18)) 0%, transparent 70%);
+    transition: background 1.2s ease; filter: blur(20px);
   }
 
   /* ── LAYOUT ── */
@@ -355,9 +344,9 @@
 </head>
 <body>
 <div class="bg-layer">
-  <div class="orb orb-1"></div>
-  <div class="orb orb-2"></div>
-  <div class="orb orb-3"></div>
+  <canvas id="bgCanvas"></canvas>
+  <div class="horizon-glow" id="horizonGlow"></div>
+  <div class="grain-overlay"></div>
 </div>
 
 <div class="app">
@@ -398,6 +387,176 @@ const searchInput = document.getElementById('searchInput');
 const searchBtn   = document.getElementById('searchBtn');
 const geoBtn      = document.getElementById('geoBtn');
 const suggestBox  = document.getElementById('suggestions');
+
+// ── LIVING WEATHER BACKGROUND ENGINE ──
+// A generative canvas backdrop: a slow-drifting gradient mesh plus a
+// particle field that changes shape with the actual weather condition
+// (rain, snow, drifting cloud wisps, sun motes, storm flicker, starfield).
+(function () {
+  const canvas = document.getElementById('bgCanvas');
+  const glow = document.getElementById('horizonGlow');
+  const ctx = canvas.getContext('2d');
+  let W, H, dpr;
+  let particles = [];
+  let mode = 'sunny';
+  let flashT = 0;
+
+  const PALETTES = {
+    sunny:  { mesh: ['#ffe9b8', '#ffd27a', '#ffb26b'], glow: 'rgba(244,194,106,0.22)' },
+    cloudy: { mesh: ['#dfe6ee', '#c7d2e0', '#aebbcd'], glow: 'rgba(150,170,200,0.16)' },
+    rainy:  { mesh: ['#c9d6e6', '#9fb3cc', '#7c94b3'], glow: 'rgba(90,120,170,0.16)' },
+    snow:   { mesh: ['#eaf1fb', '#d3e2f4', '#b9cfec'], glow: 'rgba(150,190,240,0.18)' },
+    storm:  { mesh: ['#b9bedb', '#8d92bc', '#666aa0'], glow: 'rgba(120,110,190,0.2)' },
+    night:  { mesh: ['#232748', '#181c34', '#0f1226'], glow: 'rgba(90,90,160,0.14)' },
+  };
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = canvas.clientWidth = window.innerWidth;
+    H = canvas.clientHeight = window.innerHeight;
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    seedParticles();
+  }
+
+  function seedParticles() {
+    particles = [];
+    const count = mode === 'rainy' ? 90 : mode === 'storm' ? 110 : mode === 'snow' ? 70 : mode === 'sunny' ? 26 : mode === 'night' ? 60 : 34;
+    for (let i = 0; i < count; i++) {
+      particles.push(makeParticle(true));
+    }
+  }
+
+  function makeParticle(initial) {
+    const x = Math.random() * W;
+    const y = initial ? Math.random() * H : -20;
+    if (mode === 'rainy' || mode === 'storm') {
+      return { x, y, len: 14 + Math.random() * 18, spd: 6 + Math.random() * 6, drift: -1.2, w: 1 + Math.random() * 1.2 };
+    }
+    if (mode === 'snow') {
+      return { x, y, r: 1.5 + Math.random() * 2.5, spd: 0.4 + Math.random() * 0.8, drift: Math.random() * 0.6 - 0.3, sway: Math.random() * Math.PI * 2 };
+    }
+    if (mode === 'sunny') {
+      return { x, y: Math.random() * H, r: 0.6 + Math.random() * 1.6, spd: 0.15 + Math.random() * 0.25, drift: Math.random() * 0.3 - 0.15, phase: Math.random() * Math.PI * 2 };
+    }
+    if (mode === 'night') {
+      return { x, y: Math.random() * H * 0.7, r: Math.random() < 0.15 ? 1.4 : 0.7, spd: 0, drift: 0, phase: Math.random() * Math.PI * 2, twinkle: 1.5 + Math.random() * 2.5 };
+    }
+    // cloudy — soft drifting wisps
+    return { x, y: Math.random() * H, r: 40 + Math.random() * 70, spd: 0.08 + Math.random() * 0.1, drift: 0, phase: Math.random() * Math.PI * 2 };
+  }
+
+  function meshGradient(t) {
+    const pal = PALETTES[mode] || PALETTES.cloudy;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = pal.mesh[1];
+    ctx.fillRect(0, 0, W, H);
+    const blobs = [
+      { cx: W * (0.25 + 0.08 * Math.sin(t * 0.00018)), cy: H * (0.2 + 0.06 * Math.cos(t * 0.00021)), r: W * 0.55, c: pal.mesh[0] },
+      { cx: W * (0.8 + 0.06 * Math.cos(t * 0.00016)), cy: H * (0.75 + 0.05 * Math.sin(t * 0.00019)), r: W * 0.5, c: pal.mesh[2] },
+      { cx: W * (0.55 + 0.07 * Math.sin(t * 0.00013 + 2)), cy: H * (0.5 + 0.07 * Math.cos(t * 0.00017 + 1)), r: W * 0.4, c: pal.mesh[1] },
+    ];
+    ctx.globalCompositeOperation = 'lighter';
+    blobs.forEach(b => {
+      const g = ctx.createRadialGradient(b.cx, b.cy, 0, b.cx, b.cy, b.r);
+      g.addColorStop(0, b.c);
+      g.addColorStop(1, 'transparent');
+      ctx.fillStyle = g;
+      ctx.globalAlpha = 0.55;
+      ctx.beginPath();
+      ctx.arc(b.cx, b.cy, b.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+
+    if (mode === 'storm') {
+      flashT -= 1;
+      if (flashT <= 0 && Math.random() < 0.006) flashT = 6;
+      if (flashT > 0) {
+        ctx.fillStyle = `rgba(255,255,255,${0.10 * (flashT / 6)})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+    }
+  }
+
+  function drawParticles() {
+    if (mode === 'rainy' || mode === 'storm') {
+      ctx.strokeStyle = mode === 'storm' ? 'rgba(210,220,245,0.5)' : 'rgba(160,190,225,0.45)';
+      ctx.lineCap = 'round';
+      particles.forEach(p => {
+        ctx.lineWidth = p.w;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x + p.drift * 3, p.y + p.len);
+        ctx.stroke();
+        p.x += p.drift; p.y += p.spd;
+        if (p.y > H) { p.y = -20; p.x = Math.random() * W; }
+      });
+    } else if (mode === 'snow') {
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      particles.forEach(p => {
+        p.sway += 0.02;
+        p.x += Math.sin(p.sway) * 0.4 + p.drift;
+        p.y += p.spd;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+        if (p.y > H) { p.y = -10; p.x = Math.random() * W; }
+      });
+    } else if (mode === 'sunny') {
+      ctx.fillStyle = 'rgba(255,235,180,0.55)';
+      particles.forEach(p => {
+        p.phase += 0.01;
+        p.x += p.drift + Math.sin(p.phase) * 0.15;
+        p.y -= p.spd;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+        if (p.y < -10) { p.y = H + 10; p.x = Math.random() * W; }
+      });
+    } else if (mode === 'night') {
+      particles.forEach(p => {
+        p.phase += 0.015;
+        const a = 0.4 + 0.5 * Math.abs(Math.sin(p.phase * p.twinkle));
+        ctx.fillStyle = `rgba(255,255,255,${a})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    } else {
+      // cloudy wisps
+      ctx.fillStyle = 'rgba(255,255,255,0.05)';
+      particles.forEach(p => {
+        p.phase += 0.003;
+        p.x += Math.cos(p.phase) * 0.05 + 0.04;
+        ctx.beginPath();
+        ctx.ellipse(p.x % (W + 200) - 100, p.y, p.r, p.r * 0.4, 0, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+  }
+
+  function loop(t) {
+    meshGradient(t);
+    drawParticles();
+    requestAnimationFrame(loop);
+  }
+
+  window.setBgTheme = function (bgKey) {
+    const next = PALETTES[bgKey] ? bgKey : 'cloudy';
+    if (next !== mode) {
+      mode = next;
+      seedParticles();
+    }
+    if (glow) glow.style.background = `radial-gradient(ellipse at center, ${PALETTES[mode].glow} 0%, transparent 70%)`;
+  };
+
+  window.addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(loop);
+})();
 
 // ── WEATHER CODE → META ──
 const WX = {
@@ -587,6 +746,7 @@ function renderWeather(d, name, country) {
   document.body.className = '';
   document.body.classList.add(`weather-${meta.bg}${!isDay&&meta.bg!=='storm'?'':''}`);
   if (!isDay) document.body.classList.add('weather-night');
+  if (window.setBgTheme) window.setBgTheme(!isDay && meta.bg !== 'storm' ? 'night' : meta.bg);
 
   // time
   const now = new Date();
